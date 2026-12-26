@@ -1,0 +1,44 @@
+name: Expo Observe iOS
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [original, patched]
+    name: iOS (${{ matrix.variant }})
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install locked dependencies
+        run: |
+          xcodebuild -version
+          npm install -g pnpm@12.30.1
+          pnpm install --frozen-lockfile
+      - name: Apply Swift workaround
+        if: matrix.variant == 'patched'
+        run: patch -d node_modules/expo-observe -p1 < fix.patch
+      - name: Generate iOS project
+        run: pnpm exec expo prebuild --platform ios --no-install --template file:./node_modules/expo/template.tgz
+      - name: Install pods
+        working-directory: ios
+        run: pod install
+      - name: Build for iOS without signing
+        working-directory: ios
+        run: |
+          set -o pipefail
+          workspace=$(echo *.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "${workspace%.xcworkspace}" -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E 'error:|BUILD (FAILED|SUCCEEDED)|^SwiftCompile .*IntegrationClient.swift|^\*\*' || {
+            tail -40 "$RUNNER_TEMP/build.log"
+            exit 1
+          }
